@@ -3,12 +3,14 @@ package com.jellypudding.battleLock;
 import com.gmail.pitrex111.MessageTimer;
 import com.jellypudding.battleLock.listeners.CombatListener;
 import com.jellypudding.battleLock.listeners.PlayerListener;
-import com.jellypudding.battleLock.managers.CombatManager;
 import com.jellypudding.battleLock.managers.CombatLogManager;
+import com.jellypudding.battleLock.managers.CombatManager;
 import com.jellypudding.battleLock.managers.DataManager;
-
+import io.papermc.paper.threadedregions.scheduler.ScheduledTask;
 import org.bukkit.event.HandlerList;
 import org.bukkit.plugin.java.JavaPlugin;
+
+import java.util.concurrent.TimeUnit;
 
 public final class BattleLock extends JavaPlugin {
     
@@ -18,6 +20,7 @@ public final class BattleLock extends JavaPlugin {
     private MessageTimer messageTimer;
     private CombatListener combatListener;
     private PlayerListener playerListener;
+    private ScheduledTask messageTask;
 
     @Override
     public void onEnable() {
@@ -32,7 +35,13 @@ public final class BattleLock extends JavaPlugin {
         getServer().getPluginManager().registerEvents(combatListener, this);
         playerListener = new PlayerListener(this, combatManager, combatLogManager);
         getServer().getPluginManager().registerEvents(playerListener, this);
-        messageTimer.runTaskTimer(this, 0, 10);
+
+        messageTask = getServer().getGlobalRegionScheduler().runAtFixedRate(
+                this, 
+                task -> messageTimer.run(), 
+                1L, 
+                10L
+        );
 
         getLogger().info("BattleLock has been enabled! Combat logging protection is now active.");
     }
@@ -45,7 +54,11 @@ public final class BattleLock extends JavaPlugin {
         
         HandlerList.unregisterAll(combatListener);
         HandlerList.unregisterAll(playerListener);
-        messageTimer.cancel();
+        
+        if (messageTask != null) {
+            messageTask.cancel();
+        }
+
         getLogger().info("BattleLock has been disabled.");
     }
     

@@ -74,8 +74,14 @@ public class CombatLogManager {
         }
 
         Location location = player.getLocation();
-        ItemStack[] inventory = player.getInventory().getContents().clone();
-        playerInventories.put(playerId, inventory);
+        
+        // Deep clone inventory contents to avoid mutating active player items
+        ItemStack[] rawContents = player.getInventory().getContents();
+        ItemStack[] clonedInventory = new ItemStack[rawContents.length];
+        for (int i = 0; i < rawContents.length; i++) {
+            clonedInventory[i] = (rawContents[i] != null) ? rawContents[i].clone() : null;
+        }
+        playerInventories.put(playerId, clonedInventory);
 
         // Spawn entity on the location's region thread
         Mannequin npc = (Mannequin) location.getWorld().spawnEntity(location, EntityType.MANNEQUIN);
@@ -118,22 +124,22 @@ public class CombatLogManager {
             task.cancel();
         }
 
-        Mannequin npc = combatLogNPCs.get(playerId);
+        Mannequin npc = combatLogNPCs.remove(playerId);
         int entityId = npc != null ? npc.getEntityId() : -1;
 
-        if (died && playerInventories.containsKey(playerId)) {
-            Location dropLocation = (npc != null && npc.isValid()) ? npc.getLocation() : npcLocations.get(playerId);
+        // Retrieve and remove state immediately to prevent async race conditions
+        ItemStack[] itemsToDrop = playerInventories.remove(playerId);
+        Location dropLocation = (npc != null && npc.isValid()) ? npc.getLocation() : npcLocations.remove(playerId);
 
-            if (dropLocation != null) {
-                // Ensure item spawning happens on the drop location's region thread
-                Bukkit.getRegionScheduler().run(plugin, dropLocation, t -> {
-                    for (ItemStack item : playerInventories.get(playerId)) {
-                        if (item != null && item.getType() != Material.AIR) {
-                            dropLocation.getWorld().dropItemNaturally(dropLocation, item);
-                        }
+        if (died && itemsToDrop != null && dropLocation != null) {
+            // Safely pass captured local array reference to Folia's region scheduler
+            Bukkit.getRegionScheduler().run(plugin, dropLocation, t -> {
+                for (ItemStack item : itemsToDrop) {
+                    if (item != null && item.getType() != Material.AIR) {
+                        dropLocation.getWorld().dropItemNaturally(dropLocation, item);
                     }
-                });
-            }
+                }
+            });
 
             dataManager.markNpcKilled(playerId);
         }
@@ -142,11 +148,9 @@ public class CombatLogManager {
             npc.getScheduler().run(plugin, entityTask -> npc.remove(), null);
         }
 
-        combatLogNPCs.remove(playerId);
         if (entityId != -1) {
             entityPlayerMap.remove(entityId);
         }
-        playerInventories.remove(playerId);
         processingNPCDeath.remove(playerId);
         npcLocations.remove(playerId);
 
@@ -158,7 +162,10 @@ public class CombatLogManager {
         UUID playerId = player.getUniqueId();
 
         if (combatLogNPCs.containsKey(playerId)) {
-            boolean wasKilled = !playerInventories.containsKey(playerId);
+            // Capture inventory before removing the NPC to verify live state
+            ItemStack[] storedInventory = playerInventories.get(playerId);
+            boolean wasKilled = (storedInventory == null);
+
             removeCombatLogNPC(playerId, false, null);
 
             if (wasKilled) {
@@ -166,18 +173,14 @@ public class CombatLogManager {
                 player.setHealth(0.0);
                 combatManager.untagPlayer(player);
                 
-                // Use entity scheduler for delayed player notifications
                 player.getScheduler().runDelayed(plugin, t -> {
                     player.sendMessage(Component.text("Your combat log NPC was killed while you were offline. You have lost your items.", NamedTextColor.RED));
                 }, null, 20L);
                 
                 plugin.getLogger().info(player.getName() + " lost items due to a killed combat log NPC.");
             } else {
-                ItemStack[] storedInventory = playerInventories.get(playerId);
-                if (storedInventory != null) {
-                    player.getInventory().clear();
-                    player.getInventory().setContents(storedInventory);
-                }
+                player.getInventory().clear();
+                player.getInventory().setContents(storedInventory);
 
                 if (combatManager.isPlayerTagged(player)) {
                     int timeRemaining = combatManager.getTimeUntilTagExpires(player);
